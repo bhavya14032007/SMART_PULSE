@@ -3,14 +3,14 @@ import { LayoutDashboard, Truck, AlertTriangle, Settings, BarChart2 } from 'luci
 import clsx from 'clsx';
 
 const navItems = [
-  { icon: LayoutDashboard, label: 'Dashboard', active: true },
-  { icon: Truck, label: 'Fleet Status', active: false },
-  { icon: AlertTriangle, label: 'Risk Center', active: false, badge: 3 },
-  { icon: BarChart2, label: 'Analytics', active: false },
-  { icon: Settings, label: 'Settings', active: false },
+  { id: 'dashboard', icon: LayoutDashboard, label: 'Dashboard' },
+  { id: 'fleet', icon: Truck, label: 'Fleet Status' },
+  { id: 'risk', icon: AlertTriangle, label: 'Risk Center', badge: 3 },
+  { id: 'analytics', icon: BarChart2, label: 'Analytics' },
+  { id: 'settings', icon: Settings, label: 'Settings' },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ activeView, onViewChange }) {
   return (
     <aside className="w-64 glass-panel border-r border-t-0 border-b-0 border-l-0 flex flex-col h-full z-20 relative">
       <div className="p-6 flex items-center gap-3 border-b border-card-border/50">
@@ -25,25 +25,29 @@ export default function Sidebar() {
       </div>
 
       <nav className="flex-1 p-4 flex flex-col gap-2">
-        {navItems.map((item, idx) => (
-          <button
-            key={idx}
-            className={clsx(
-              "flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-300 text-sm font-medium",
-              item.active 
-                ? "bg-primary/10 text-primary border border-primary/20 shadow-[inset_0_0_20px_rgba(14,165,233,0.1)]" 
-                : "text-text-muted hover:text-white hover:bg-white/5"
-            )}
-          >
-            <item.icon className={clsx("w-5 h-5", item.active ? "text-primary" : "text-text-muted")} />
-            {item.label}
-            {item.badge && (
-              <span className="ml-auto bg-danger/20 text-danger border border-danger/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                {item.badge}
-              </span>
-            )}
-          </button>
-        ))}
+        {navItems.map((item) => {
+          const isActive = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => onViewChange(item.id)}
+              className={clsx(
+                "flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-300 text-sm font-medium",
+                isActive 
+                  ? "bg-primary/10 text-primary border border-primary/20 shadow-[inset_0_0_20px_rgba(14,165,233,0.1)]" 
+                  : "text-text-muted hover:text-white hover:bg-white/5"
+              )}
+            >
+              <item.icon className={clsx("w-5 h-5", isActive ? "text-primary" : "text-text-muted")} />
+              {item.label}
+              {item.badge && (
+                <span className="ml-auto bg-danger/20 text-danger border border-danger/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
       <div className="p-6 border-t border-card-border/50">

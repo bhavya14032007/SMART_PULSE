@@ -1,12 +1,18 @@
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 import * as dotenv from 'dotenv';
 import fs from 'fs';
 
 // Load environment variables
-// Ensure we look in the parent directory since this script is run from the backend/ folder
 dotenv.config({ path: '../.env' });
+
+// Verify API Key existence — uses strict equality, never .includes() a real key!
+const API_KEY = process.env.GEMINI_API_KEY;
+const isPlaceholder = !API_KEY ||
+  API_KEY === 'PASTE_YOUR_GEMINI_API_KEY_HERE' ||
+  API_KEY === 'your_gemini_api_key_here' ||
+  API_KEY.trim().length < 20;
 
 // ANSI color codes for our "hacker" presentation terminal vibes
 const colors = {
@@ -19,16 +25,9 @@ const colors = {
 };
 
 /**
- * ---------------------------------------------------------
  * 1. FIREBASE ADMIN CONFIGURATION
- * ---------------------------------------------------------
- * We use the Admin SDK to bypass security rules from the 
- * backend and interact directly with Firestore.
- * NOTE: Replace path/to/service-account.json with your actual key file 
- * when running this locally, or inject it via ENV variables.
  */
 try {
-  // Read service account from file dynamically
   const serviceAccount = JSON.parse(fs.readFileSync(new URL('./serviceAccountKey.json', import.meta.url)));
   
   initializeApp({ 
@@ -43,38 +42,37 @@ try {
 const db = getFirestore();
 
 /**
- * ---------------------------------------------------------
  * 2. GEMINI AI CONFIGURATION
- * ---------------------------------------------------------
- * Initializing the official Google GenAI 3.0+ SDK.
- * Make sure GEMINI_API_KEY is in your .env file!
  */
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+if (isPlaceholder) {
+  console.log(`\n${colors.red}[CRITICAL ERROR] Gemini API Key is missing or invalid!${colors.reset}`);
+  console.log(`${colors.yellow}[ACTION REQUIRED] Please update the .env file with your key from https://aistudio.google.com/app/apikey${colors.reset}\n`);
+}
+
+const genAI = new GoogleGenerativeAI(API_KEY || "");
+const model = genAI.getGenerativeModel({ model: "gemini-1.5-pro" });
 
 /**
- * ---------------------------------------------------------
  * 3. THE WATCHER
- * ---------------------------------------------------------
- * This listener monitors the 'shipments' collection indefinitely.
- * It triggers whenever a shipment document is modified.
  */
 function startWatcher() {
   console.log(`${colors.blue}[SYSTEM] Intelligence Node is online. Listening to 'shipments' collection...${colors.reset}`);
 
   db.collection('shipments').onSnapshot((snapshot) => {
     snapshot.docChanges().forEach(async (change) => {
-      // We only care about Modified or Added shipments 
       if (change.type === 'modified' || change.type === 'added') {
         const shipment = change.doc.data();
         const docId = change.doc.id;
 
-        // Condition Check: Does the risk score exceed 70, or manual flag?
-        // And ensure we haven't already rerouted it to prevent infinite loops.
         if ((shipment.riskScore > 70 || shipment.needsOptimization) && shipment.status !== 'Rerouted') {
           console.log(`\n${colors.red}[ALERT] Critical risk detected on shipment ${docId}! Risk Score: ${shipment.riskScore}${colors.reset}`);
-          console.log(`${colors.magenta}[AI_NODE] Engaging Gemini Operations Research Model for optimal rerouting...${colors.reset}`);
           
-          // Trigger the AI optimization subroutine
+          if (isPlaceholder) {
+            console.log(`${colors.yellow}[AI_NODE] Skipping optimization: API Key not configured.${colors.reset}`);
+            return;
+          }
+
+          console.log(`${colors.magenta}[AI_NODE] Engaging Gemini Operations Research Model for optimal rerouting...${colors.reset}`);
           await analyzeRiskWithGemini(docId, shipment);
         }
       }
@@ -85,97 +83,59 @@ function startWatcher() {
 }
 
 /**
- * ---------------------------------------------------------
- * 4. THE GEMINI CALL (THE CORE LOGIC)
- * ---------------------------------------------------------
- * Queries Gemini 3.1 to generate an optimally rerouted supply path.
+ * 4. THE GEMINI CALL
  */
 async function analyzeRiskWithGemini(docId, shipment) {
   try {
-    // Construct the highly specific operations-research prompt
     const prompt = `
-      You are an expert logistics AI for "Supply Master".
+      You are an expert logistics AI for "SmartLink Supply Command".
       A shipment is facing a critical disruption.
       
       Details:
       - Shipment ID: ${docId}
-      - Current Location / Coordinates: ${shipment.location || shipment.lat + ',' + shipment.lng}
+      - Current Location: ${shipment.location || shipment.lat + ',' + shipment.lng}
       - Intended Destination: ${shipment.destination}
-      - Identified Risk Factor Score: ${shipment.riskScore}
-      - Potential Cause for Disruption: ${shipment.type || "Macro-logistical delay (e.g. storm, conflict, traffic)."}
+      - Risk Factor Score: ${shipment.riskScore}
+      - Potential Cause: ${shipment.type || "Macro-logistical delay."}
       
-      Your mission is to map out a "Plan B" route consisting of new geographic waypoints to detour around the impacted area.
+      Your mission is to map out a "Plan B" route with new geographic waypoints to detour around the impacted area.
       
-      You MUST strictly apply this formula:
-      Total Cost = (Cost_delay * Time) + (Cost_fuel * Distance) + (Cost_risk * Probability)
-      Prioritize minimizing the Total Cost, even if it drastically increases the total travel distance.
-
-      Output strictly as raw JSON using the exact schema requested below. Do not include markdown codeblocks or any conversational text.
+      Output strictly as raw JSON using the exact schema below:
+      {
+        "newWaypoints": [{"lat": number, "lng": number}],
+        "estimatedDelayHours": number,
+        "reason": "string"
+      }
     `;
 
-    // Define strict response schema so the application can ingest it programmatically
-    const responseSchema = {
-      type: Type.OBJECT,
-      properties: {
-        newWaypoints: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              lat: { type: Type.NUMBER },
-              lng: { type: Type.NUMBER }
-            },
-            required: ["lat", "lng"]
-          }
-        },
-        estimatedDelayHours: { type: Type.NUMBER },
-        reason: { type: Type.STRING }
-      },
-      required: ["newWaypoints", "estimatedDelayHours", "reason"]
-    };
-
-    // Make the SDK request
-    console.log(`${colors.yellow}[AI_NODE] Sending payload to Gemini 3.1 Pro...${colors.reset}`);
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-pro',
-      contents: prompt,
-      config: {
-        // Enforce JSON using Structured Outputs for 100% reliability
-        responseMimeType: "application/json",
-        responseSchema: responseSchema,
-        temperature: 0.1 // Low temperature for highly analytical/deterministic routing
-      }
-    });
-
-    // ---------------------------------------------------------
-    // 5. THE UPDATER
-    // ---------------------------------------------------------
+    console.log(`${colors.yellow}[AI_NODE] Sending payload to Gemini 1.5 Pro...${colors.reset}`);
     
-    // Parse the response
-    const rawText = response.text;
-    const aiPayload = JSON.parse(rawText);
+    // Structured response is simpler in the new SDK
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    let text = response.text();
+    
+    // Cleanup AI text if it includes markdown blocks
+    text = text.replace(/```json/g, "").replace(/```/g, "").trim();
+    
+    const aiPayload = JSON.parse(text);
 
     console.log(`${colors.green}[AI_NODE] Optimal route calculated successfully.${colors.reset}`);
     console.log(`${colors.blue}— Reason: ${aiPayload.reason}${colors.reset}`);
-    console.log(`${colors.blue}— Estimated Delay Cost: +${aiPayload.estimatedDelayHours}hrs${colors.reset}`);
+    console.log(`${colors.blue}— Estimated Delay: +${aiPayload.estimatedDelayHours}hrs${colors.reset}`);
 
-    // Update the database document
     await db.collection('shipments').doc(docId).update({
       newRoute: aiPayload.newWaypoints,
       status: 'Rerouted',
       optimizationNote: `Gemini AI: ${aiPayload.reason}. Delay: +${aiPayload.estimatedDelayHours}h`,
-      // Reset flags so we don't infinitely trigger
       needsOptimization: false,
-      riskScore: 35 // Dropped back down into "safe" levels since we rerouted
+      riskScore: 35
     });
 
-    console.log(`${colors.green}[SYSTEM] Shipment ${docId} strictly rerouted and database synchronized.${colors.reset}\n`);
+    console.log(`${colors.green}[SYSTEM] Shipment ${docId} rerouted and database synchronized.${colors.reset}\n`);
 
   } catch (err) {
-    // Robust Error Handling
-    console.log(`${colors.red}[AI_ERROR] Gemini optimization failed for shipment ${docId}: ${err.message}${colors.reset}`);
-    
-    // Fallback: Just mark it requires manual intervention
+    console.log(`${colors.red}[AI_ERROR] Gemini optimization failed: ${err.message}${colors.reset}`);
     await db.collection('shipments').doc(docId).update({
       status: 'FAIL_AI_REROUTE',
       optimizationNote: `AI Service Unavailable: ${err.message}`
@@ -183,5 +143,4 @@ async function analyzeRiskWithGemini(docId, shipment) {
   }
 }
 
-// Kick off the intelligence engine!
 startWatcher();
